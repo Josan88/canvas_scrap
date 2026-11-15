@@ -13,9 +13,10 @@ from canvasync.live_quiz import CanvasClient
 NOW = datetime(2026, 11, 9, 4, 0, tzinfo=timezone.utc)
 
 
-def _http_error(status):
+def _http_error(status, body=b""):
     response = requests.Response()
     response.status_code = status
+    response._content = body
     return requests.HTTPError(f"HTTP {status}", response=response)
 
 
@@ -218,6 +219,80 @@ def test_export_writes_one_file_per_live_attempt(tmp_path):
     expected = tmp_path / "MTH20017 MATHS" / "Quizzes" / "Quiz 2 3" / "Quiz 2 3 - attempt 1.md"
     assert written == [str(expected)]
     assert "Why?" in expected.read_text(encoding="utf-8")
+
+
+def _single_live_attempt_routes(quiz, questions_route):
+    return {
+        "/api/v1/courses/1596/assignments": [
+            {"submission_types": ["online_quiz"], "quiz_id": 14635},
+        ],
+        "/api/v1/courses/1596/quizzes": _http_error(404),
+        "/api/v1/courses/1596/quizzes/14635/submission": {
+            "quiz_submissions": [
+                {"id": 519372, "attempt": 1, "workflow_state": "untaken", "end_at": None}
+            ]
+        },
+        "/api/v1/courses/1596/quizzes/14635": quiz,
+        "/api/v1/quiz_submissions/519372/questions": questions_route,
+    }
+
+
+def test_one_question_at_a_time_quiz_is_skipped_without_requesting_questions(
+    tmp_path, capsys
+):
+    refused = AssertionError("questions endpoint should not be called")
+    client = FakeClient(
+        _single_live_attempt_routes(
+            {"id": 14635, "title": "Quiz 3", "one_question_at_a_time": True}, refused
+        )
+    )
+    skipped = []
+
+    written = live_quiz.export_course_live_quizzes(
+        client, {"id": 1596, "name": "MTH20017 MATHS"}, str(tmp_path), skipped
+    )
+
+    assert written == []
+    assert skipped == ["Quiz 3 (attempt 1)"]
+    assert "shows one question at a time" in capsys.readouterr().out
+    assert not (tmp_path / "MTH20017 MATHS" / "Quizzes" / "Quiz 3").exists()
+
+
+@pytest.mark.parametrize(
+    "body, expected, unexpected",
+    [
+        (
+            b'{"status": "unauthorized", "message":'
+            b' "Cannot receive one question at a time questions in the API"}',
+            "(HTTP 401): Cannot receive one question at a time questions in the API.",
+            "lockdown",
+        ),
+        (
+            b'{"errors": [{"message": "user not authorized to perform that action"}]}',
+            "(HTTP 401): user not authorized to perform that action.",
+            "lockdown",
+        ),
+        (b"", "(the quiz may need an access code, a lockdown browser", None),
+    ],
+)
+def test_refused_questions_show_canvas_reason(tmp_path, capsys, body, expected, unexpected):
+    client = FakeClient(
+        _single_live_attempt_routes(
+            {"id": 14635, "title": "Quiz 3"}, _http_error(401, body)
+        )
+    )
+    skipped = []
+
+    written = live_quiz.export_course_live_quizzes(
+        client, {"id": 1596, "name": "MTH20017 MATHS"}, str(tmp_path), skipped
+    )
+
+    out = capsys.readouterr().out
+    assert written == []
+    assert skipped == ["Quiz 3 (attempt 1)"]
+    assert expected in out
+    if unexpected:
+        assert unexpected not in out
 
 
 def test_select_courses_filters_by_id_and_restriction():

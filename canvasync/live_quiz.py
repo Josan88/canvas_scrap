@@ -123,6 +123,28 @@ def _status_of(error: requests.RequestException) -> Optional[int]:
     return response.status_code if response is not None else None
 
 
+def _canvas_error_message(error: requests.RequestException) -> str:
+    """The reason Canvas put in an error response's JSON body, or ``""``.
+
+    Canvas answers with either ``{"message": ...}`` or
+    ``{"errors": [{"message": ...}]}``.
+    """
+    response = getattr(error, "response", None)
+    if response is None:
+        return ""
+    try:
+        body = response.json()
+    except ValueError:
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    message = body.get("message")
+    errors = body.get("errors")
+    if not message and isinstance(errors, list) and errors and isinstance(errors[0], dict):
+        message = errors[0].get("message")
+    return str(message).strip().rstrip(".") if message else ""
+
+
 def is_live_attempt(attempt: Dict[str, Any], now: Optional[datetime] = None) -> bool:
     """True when *attempt* has been started, not submitted, and has not run out of time."""
     if attempt.get("workflow_state") not in LIVE_WORKFLOW_STATES:
@@ -375,11 +397,21 @@ def export_course_live_quizzes(
     client: CanvasClient,
     course: Dict[str, Any],
     root_dir: str,
+    skipped: Optional[List[str]] = None,
 ) -> List[str]:
-    """Save every in-progress attempt in *course*. Returns the Markdown paths written."""
+    """Save every in-progress attempt in *course*. Returns the Markdown paths written.
+
+    In-progress attempts that couldn't be exported are appended to *skipped*
+    as ``"<title> (attempt N)"``.
+    """
     course_id = course["id"]
     course_name = course.get("name") or f"Course {course_id}"
     written: List[str] = []
+    if skipped is None:
+        skipped = []
+
+    def skip(title: str, attempts: List[Dict[str, Any]]) -> None:
+        skipped.extend(f"{title} (attempt {a.get('attempt')})" for a in attempts)
 
     for quiz_id in find_course_quiz_ids(client, course_id):
         attempts = get_live_attempts(client, course_id, quiz_id)
@@ -389,9 +421,22 @@ def export_course_live_quizzes(
             quiz = client.get(f"/api/v1/courses/{course_id}/quizzes/{quiz_id}")
         except requests.RequestException as e:
             print(f"  Could not read quiz {quiz_id} (HTTP {_status_of(e)}).")
+            skip(f"Quiz {quiz_id}", attempts)
             continue
 
         title = quiz.get("title") or f"Quiz {quiz_id}"
+        can_edit = (quiz.get("permissions") or {}).get("update")
+        if quiz.get("one_question_at_a_time") and not can_edit:
+            # Canvas answers the questions endpoint with 401 "Cannot receive
+            # one question at a time questions in the API" for anyone who
+            # can't edit the quiz.
+            print(
+                f"  '{title}' shows one question at a time. Canvas doesn't give"
+                " students those questions through the API, so it can't be exported."
+            )
+            skip(title, attempts)
+            continue
+
         safe_title = sanitize_filename(title) or f"Quiz {quiz_id}"
         course_folder = get_or_create_local_folder(
             root_dir, sanitize_folder_name(course_name, fallback="Unnamed Course")
@@ -405,13 +450,18 @@ def export_course_live_quizzes(
                 questions = fetch_attempt_questions(client, attempt["id"])
             except requests.RequestException as e:
                 status = _status_of(e)
-                hint = (
-                    " (the quiz may need an access code, a lockdown browser or a"
-                    " campus IP address)"
-                    if status in (401, 403)
-                    else ""
-                )
-                print(f"  Could not read the attempt's questions (HTTP {status}){hint}.")
+                reason = _canvas_error_message(e)
+                if reason:
+                    detail = f": {reason}"
+                elif status in (401, 403):
+                    detail = (
+                        " (the quiz may need an access code, a lockdown browser or a"
+                        " campus IP address, or it shows one question at a time)"
+                    )
+                else:
+                    detail = ""
+                print(f"  Could not read the attempt's questions (HTTP {status}){detail}.")
+                skip(title, [attempt])
                 continue
 
             md = format_live_attempt_md(
@@ -514,13 +564,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
     written: List[str] = []
+    skipped: List[str] = []
     for course in selected:
         print(f"Checking {course.get('name')} ...")
-        written += export_course_live_quizzes(client, course, root_dir)
+        written += export_course_live_quizzes(client, course, root_dir, skipped)
 
     if written:
         print(f"\nSaved {len(written)} live quiz attempt(s).")
-    else:
+    if skipped:
+        print(f"\nCould not export {len(skipped)} attempt(s) in progress (see above):")
+        for name in skipped:
+            print(f"  - {name}")
+    if not written and not skipped:
         print(
             "\nNo quiz attempts in progress. Start the quiz in Canvas first, then run"
             " this again (New Quizzes aren't supported: Canvas doesn't expose their"

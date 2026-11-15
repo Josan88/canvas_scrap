@@ -143,7 +143,8 @@ Notes:
 - It only sends GET requests, so it never starts, saves or submits an attempt. Run it again to refresh the note.
 - It finds quizzes through the course's assignments, so it works when a course hides its Quizzes page (the reason `EXPORT_QUIZZES` gets auto-disabled).
 - New Quizzes aren't supported: Canvas doesn't give students their New Quiz attempts through the API.
-- Quizzes that need an access code, a lockdown browser or a campus IP address can refuse the request (HTTP 401/403).
+- Quizzes set to show one question at a time can't be exported: Canvas refuses to give students their questions through the API. They're listed as skipped at the end of the run.
+- Quizzes that need an access code, a lockdown browser or a campus IP address can refuse the request (HTTP 401/403). When Canvas says why, the reason is printed.
 
 ## Transcribing Videos Already on Disk
 
