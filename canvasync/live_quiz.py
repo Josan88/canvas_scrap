@@ -156,33 +156,52 @@ def is_live_attempt(attempt: Dict[str, Any], now: Optional[datetime] = None) -> 
     return end_at is None or end_at > now
 
 
-def find_course_quiz_ids(client: CanvasClient, course_id: int) -> List[int]:
+def find_course_quiz_ids(
+    client: CanvasClient,
+    course_id: int,
+    assignments: Optional[Iterable[Dict[str, Any]]] = None,
+    quizzes: Optional[Iterable[Dict[str, Any]]] = None,
+    extra_quiz_ids: Optional[Iterable[int]] = None,
+) -> List[int]:
     """Quiz IDs in a course, found via assignments and, when enabled, the quiz list.
 
     Graded quizzes always have an assignment, which keeps working when the
     course hides its Quizzes page. Practice quizzes and ungraded surveys only
     show up in the quiz list.
+
+    Pre-fetched *assignments*, *quizzes*, or *extra_quiz_ids* (e.g. from course
+    modules) can be passed to avoid repeating requests during a full sync.
     """
     quiz_ids: List[int] = []
     seen: Set[int] = set()
 
     def add(quiz_id: Any) -> None:
-        if isinstance(quiz_id, int) and quiz_id not in seen:
+        if isinstance(quiz_id, int) and not isinstance(quiz_id, bool) and quiz_id not in seen:
             seen.add(quiz_id)
             quiz_ids.append(quiz_id)
 
-    try:
-        for assignment in client.get_all(f"/api/v1/courses/{course_id}/assignments"):
-            if "online_quiz" in (assignment.get("submission_types") or []):
-                add(assignment.get("quiz_id"))
-    except requests.RequestException as e:
-        print(f"  Could not list assignments (HTTP {_status_of(e)}).")
+    if assignments is None:
+        try:
+            assignments = client.get_all(f"/api/v1/courses/{course_id}/assignments")
+        except requests.RequestException as e:
+            print(f"  Could not list assignments (HTTP {_status_of(e)}).")
+            assignments = ()
+    for assignment in assignments:
+        if "online_quiz" in (assignment.get("submission_types") or []):
+            add(assignment.get("quiz_id"))
 
-    try:
-        for quiz in client.get_all(f"/api/v1/courses/{course_id}/quizzes"):
-            add(quiz.get("id"))
-    except requests.RequestException:
-        pass  # Quizzes page disabled for the course (404) or not visible (403)
+    if quizzes is None:
+        try:
+            quizzes = client.get_all(f"/api/v1/courses/{course_id}/quizzes")
+        except requests.RequestException:
+            # Quizzes page disabled for the course (404) or not visible (403)
+            quizzes = ()
+    for quiz in quizzes:
+        add(quiz.get("id"))
+
+    if extra_quiz_ids is not None:
+        for quiz_id in extra_quiz_ids:
+            add(quiz_id)
 
     return quiz_ids
 
@@ -398,6 +417,11 @@ def export_course_live_quizzes(
     course: Dict[str, Any],
     root_dir: str,
     skipped: Optional[List[str]] = None,
+    *,
+    assignments: Optional[Iterable[Dict[str, Any]]] = None,
+    quizzes: Optional[Iterable[Dict[str, Any]]] = None,
+    extra_quiz_ids: Optional[Iterable[int]] = None,
+    summary: Optional[Any] = None,
 ) -> List[str]:
     """Save every in-progress attempt in *course*. Returns the Markdown paths written.
 
@@ -413,7 +437,13 @@ def export_course_live_quizzes(
     def skip(title: str, attempts: List[Dict[str, Any]]) -> None:
         skipped.extend(f"{title} (attempt {a.get('attempt')})" for a in attempts)
 
-    for quiz_id in find_course_quiz_ids(client, course_id):
+    for quiz_id in find_course_quiz_ids(
+        client,
+        course_id,
+        assignments=assignments,
+        quizzes=quizzes,
+        extra_quiz_ids=extra_quiz_ids,
+    ):
         attempts = get_live_attempts(client, course_id, quiz_id)
         if not attempts:
             continue
@@ -470,9 +500,17 @@ def export_course_live_quizzes(
             md_path = os.path.join(
                 quiz_folder, f"{safe_title} - attempt {attempt.get('attempt')}.md"
             )
+            existed = os.path.exists(md_path)
             with open(md_path, "w", encoding="utf-8") as handle:
                 handle.write(md)
             print(f"  Saved {len(questions)} question(s) to '{md_path}'")
+            if summary:
+                summary.add_file(
+                    course_name,
+                    f"{course_name}/Quizzes/{safe_title}",
+                    os.path.basename(md_path),
+                    "updated" if existed else "created",
+                )
             written.append(md_path)
 
     return written

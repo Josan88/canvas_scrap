@@ -85,6 +85,7 @@ Toggle optional exports with `true/false`:
 - `EXPORT_ANNOUNCEMENTS` (default `true`)
 - `EXPORT_DISCUSSIONS` (default `true`)
 - `EXPORT_QUIZZES` (default `true`)
+- `EXPORT_LIVE_QUIZZES` (default `true`): export in-progress classic quiz attempts during `main.py` sync (works even when `EXPORT_QUIZZES` is disabled)
 - `EXPORT_ENROLLMENTS` (default `true`)
 - `EXPORT_CALENDAR_EVENTS` (default `true`)
 - `EXPORT_GROUPS` (default `true`)
@@ -130,7 +131,7 @@ At the end of the run, the script prints a summary and waits for Enter before ex
 
 ## Live Quiz Attempts
 
-Canvas only lets students read a quiz's questions while their attempt is running, and quizzes set to hide results never show them again after submission. To keep a copy, start the quiz in Canvas, then run:
+Canvas only lets students read a quiz's questions while their attempt is running, and quizzes set to hide results never show them again after submission. When `EXPORT_LIVE_QUIZZES` is `true` (the default), `python main.py` exports in-progress classic quiz attempts automatically for each synced course. To quickly export only live quiz attempts without running a full sync, start the quiz in Canvas and run:
 
 ```powershell
 python live_quiz.py

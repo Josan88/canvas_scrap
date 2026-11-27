@@ -303,3 +303,87 @@ def test_select_courses_filters_by_id_and_restriction():
     ]
     assert [c["id"] for c in live_quiz.select_courses(courses, None)] == [1, 3]
     assert [c["id"] for c in live_quiz.select_courses(courses, [3, 2])] == [3]
+
+
+def test_find_course_quiz_ids_reuses_prefetched_data_without_requests():
+    client = FakeClient({})
+    assignments = [
+        {"submission_types": ["online_upload"]},
+        {"submission_types": ["online_quiz"], "quiz_id": 14635},
+        {"submission_types": ["online_quiz"], "quiz_id": 14657},
+    ]
+    quizzes = [{"id": 14657}, {"id": 14700}]
+
+    assert live_quiz.find_course_quiz_ids(
+        client,
+        1596,
+        assignments=assignments,
+        quizzes=quizzes,
+        extra_quiz_ids=[14635, 14800, 14700],
+    ) == [14635, 14657, 14700, 14800]
+
+
+def test_export_records_summary_and_reuses_prefetched_sources(tmp_path):
+    from canvasync.state import SummaryCollector
+
+    client = FakeClient(
+        {
+            "/api/v1/courses/1596/quizzes/14657/submission": {
+                "quiz_submissions": [
+                    {
+                        "id": 528516,
+                        "attempt": 1,
+                        "workflow_state": "untaken",
+                        "end_at": None,
+                    }
+                ]
+            },
+            "/api/v1/courses/1596/quizzes/14657": {
+                "id": 14657,
+                "title": "Online Quiz 3_S2 2026",
+            },
+            "/api/v1/quiz_submissions/528516/questions": {
+                "quiz_submission_questions": [
+                    {
+                        "position": 1,
+                        "question_type": "essay_question",
+                        "question_text": "<p>Q1</p>",
+                    }
+                ]
+            },
+        }
+    )
+    course = {"id": 1596, "name": "MTH20017 MATHS"}
+    assignments = [{"submission_types": ["online_upload"]}]
+    summary = SummaryCollector()
+
+    first = live_quiz.export_course_live_quizzes(
+        client,
+        course,
+        str(tmp_path),
+        assignments=assignments,
+        quizzes=[],
+        extra_quiz_ids=[14657],
+        summary=summary,
+    )
+    second = live_quiz.export_course_live_quizzes(
+        client,
+        course,
+        str(tmp_path),
+        assignments=assignments,
+        quizzes=[],
+        extra_quiz_ids=[14657],
+        summary=summary,
+    )
+
+    assert len(first) == 1
+    assert second == first
+    assert (
+        summary.per_course["MTH20017 MATHS"][
+            "MTH20017 MATHS/Quizzes/Online Quiz 3_S2 2026"
+        ]
+        == [
+            ("Online Quiz 3_S2 2026 - attempt 1.md", "created"),
+            ("Online Quiz 3_S2 2026 - attempt 1.md", "updated"),
+        ]
+    )

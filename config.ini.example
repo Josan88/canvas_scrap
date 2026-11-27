@@ -56,6 +56,9 @@ EXPORT_ANNOUNCEMENTS = true
 EXPORT_DISCUSSIONS = true
 # Course quizzes (classic) → Reports/quizzes.json
 EXPORT_QUIZZES = true
+# In-progress classic quiz attempts → Quizzes/<title>/<title> - attempt N.md
+# Works even when the course hides its Quizzes page (EXPORT_QUIZZES = false).
+EXPORT_LIVE_QUIZZES = true
 # Course enrollments → Reports/enrollments.json
 EXPORT_ENROLLMENTS = true
 # Course calendar events → Reports/calendar_events.json

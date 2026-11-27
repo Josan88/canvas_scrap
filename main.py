@@ -31,6 +31,10 @@ from canvasync.config import (
     DEFAULT_REQUEST_TIMEOUT,
     DOWNLOAD_DIR,
 )
+from canvasync.live_quiz import (
+    CanvasClient as LiveQuizClient,
+    export_course_live_quizzes,
+)
 from canvasync.state import SummaryCollector
 from canvasync.storage.local_fs import (
     get_or_create_local_folder,
@@ -2733,6 +2737,9 @@ def main():
     )
     export_discussions = _get_bool_config(config, "EXPORTS", "EXPORT_DISCUSSIONS", True)
     export_quizzes = _get_bool_config(config, "EXPORTS", "EXPORT_QUIZZES", True)
+    export_live_quizzes = _get_bool_config(
+        config, "EXPORTS", "EXPORT_LIVE_QUIZZES", True
+    )
     export_enrollments = _get_bool_config(config, "EXPORTS", "EXPORT_ENROLLMENTS", True)
     export_calendar_events = _get_bool_config(
         config, "EXPORTS", "EXPORT_CALENDAR_EVENTS", True
@@ -2835,6 +2842,15 @@ def main():
 
     print(f"\nSelected {len(selected_courses)} course(s) to sync.")
 
+    live_quiz_client = LiveQuizClient(
+        canvas_api_url,
+        canvas_api_key,
+        session=session,
+        timeout=request_timeout,
+        per_page=canvas_per_page,
+    )
+    skipped_live_quizzes: List[str] = []
+
     for course in selected_courses:
         course_name, course_id = course.get("name", "Unnamed"), course.get("id")
         course_folder_name = sanitize_folder_name(
@@ -2845,7 +2861,9 @@ def main():
 
         # --- Process Quizzes ---
         quizzes = []
+        quizzes_were_fetched = False
         if runtime_export_flags["EXPORT_QUIZZES"]:
+            quizzes_were_fetched = True
             print("Searching for quizzes...")
             quizzes = get_canvas_quizzes(
                 course_id,
@@ -3004,6 +3022,7 @@ def main():
             modules_url, canvas_headers, session, request_timeout, canvas_per_page
         )
 
+        module_quiz_ids: Set[int] = set()
         for module in modules:
             items_url = f"{canvas_api_url}/api/v1/courses/{course_id}/modules/{module['id']}/items"
             module_items = get_paginated_canvas_items(
@@ -3050,6 +3069,11 @@ def main():
                             processed_canvas_page_keys=processed_canvas_page_keys,
                             force_regen=force_regen_all,
                         )
+
+                    elif item.get("type") == "Quiz" and isinstance(
+                        item.get("content_id"), int
+                    ):
+                        module_quiz_ids.add(item["content_id"])
 
                 except requests.exceptions.RequestException as e:
                     print(f"Could not retrieve details for a module item: {e}")
@@ -3254,6 +3278,22 @@ def main():
                 except Exception as e:
                     print(f"Error exporting submissions for '{course_name}': {e}")
 
+        if export_live_quizzes:
+            try:
+                live_written = export_course_live_quizzes(
+                    live_quiz_client,
+                    course,
+                    root_storage_path,
+                    skipped=skipped_live_quizzes,
+                    assignments=assignments,
+                    quizzes=quizzes if quizzes_were_fetched else None,
+                    extra_quiz_ids=module_quiz_ids,
+                    summary=summary,
+                )
+                new_items_synced += len(live_written)
+            except Exception as e:
+                print(f"Error exporting live quiz attempts for '{course_name}': {e}")
+
         if new_items_synced == 0:
             print(
                 "All discoverable files, pages, assignments, and reports for this course are already up to date."
@@ -3305,6 +3345,10 @@ def main():
                 print(f"  - {option} (HTTP {status})")
             else:
                 print(f"  - {option}")
+    if skipped_live_quizzes:
+        print("In-progress quiz attempts that could not be exported:")
+        for name in skipped_live_quizzes:
+            print(f"  - {name}")
 
     # NotebookLM Sync integration
     if _get_bool_config(config, "NOTEBOOKLM", "SYNC_AFTER_CANVAS", False):
